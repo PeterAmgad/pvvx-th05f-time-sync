@@ -20,6 +20,7 @@ from bleak.exc import BleakCharacteristicNotFoundError
 from .protocol import (
     CMD_DEV_ID,
     CMD_UTC_TIME,
+    CMD_GET_TIME,
     PvvxError,
     decode_device_id,
     decode_time,
@@ -31,7 +32,8 @@ from .protocol import (
 
 _LOGGER = logging.getLogger(__name__)
 
-CMD_CHAR_UUID = "00001f1f-0000-1000-8000-00805f9b34fb"
+#CMD_CHAR_UUID = "00001f1f-0000-1000-8000-00805f9b34fb"
+CMD_CHAR_UUID = "0000fff4-0000-1000-8000-00805f9b34fb"
 MODEL_NUMBER_UUID = "00002a24-0000-1000-8000-00805f9b34fb"
 FIRMWARE_REVISION_UUID = "00002a26-0000-1000-8000-00805f9b34fb"
 PVVX_FIRMWARE_SIGNATURE = "github.com/pvvx"
@@ -186,7 +188,7 @@ class _Session:
                 attempt,
                 attempts,
             )
-            await self._client.write_gatt_char(CMD_CHAR_UUID, payload, response=False)
+            await self._client.write_gatt_char(CMD_CHAR_UUID, payload, response=True)
             try:
                 async with asyncio.timeout(RESPONSE_TIMEOUT):
                     data = await self._next_response(cmd)
@@ -282,7 +284,7 @@ class PvvxClient:
         Drift is device minus local time, accurate to a second. The link delay
         is estimated as half the round trip of this read.
         """
-        reading = decode_time(await session.request(encode_get_time(), CMD_UTC_TIME))
+        reading = decode_time(await session.request(encode_get_time(), CMD_GET_TIME))
         sent_at, received_at = session.last_exchange
         one_way = (received_at - sent_at) / 2
         local = math.floor(received_at - one_way)
@@ -308,9 +310,15 @@ class PvvxClient:
         wait = max(0.0, target - one_way - now)
         _LOGGER.debug("%s: writing %d in %.0f ms", self._name, target, wait * 1000)
         await self._sleep(wait)
-        # Not resent: a retried write would carry a stale timestamp.
+
+      # THB2 expects write-without-response on 0xFFF4, then read 0x33 to verify.
+        assert session._client is not None
+        await session._client.write_gatt_char(
+            CMD_CHAR_UUID, encode_set_time(target), response=True
+        )
+        await self._sleep(0.2)
         confirmed = decode_time(
-            await session.request(encode_set_time(target), CMD_UTC_TIME, attempts=1)
+            await session.request(encode_get_time(), CMD_GET_TIME)
         )
         _LOGGER.debug("%s: device confirms %d", self._name, confirmed.current)
         if abs(confirmed.current - target) > CONFIRM_TOLERANCE:
