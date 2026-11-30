@@ -11,6 +11,7 @@ import struct
 
 CMD_DEV_ID = 0x00
 CMD_UTC_TIME = 0x23
+CMD_GET_TIME = 0x33
 
 DEVICE_ID_LENGTH = 12
 TIME_LENGTH = 5  # [0x23][u32 current]
@@ -99,7 +100,7 @@ def encode_get_device_id() -> bytes:
 
 def encode_get_time() -> bytes:
     """Build a CMD_UTC_TIME read request."""
-    return bytes([CMD_UTC_TIME])
+    return bytes([CMD_GET_TIME  ])
 
 
 def encode_set_time(local_seconds: int) -> bytes:
@@ -116,14 +117,21 @@ def decode_device_id(data: bytes) -> DeviceId:
 
 
 def decode_time(data: bytes) -> TimeReading:
-    """Decode ``[0x23][u32 current]`` with an optional ``[u32 last_set]``."""
-    if len(data) < TIME_LENGTH or data[0] != CMD_UTC_TIME:
-        raise ProtocolError(f"invalid time response: {data.hex()}")
-    (current,) = struct.unpack_from("<I", data, 1)
-    last_set = None
-    if len(data) >= TIME_WITH_LAST_SET_LENGTH:
-        (last_set,) = struct.unpack_from("<I", data, 5)
-    return TimeReading(current=current, last_set=last_set)
+    """Decode ``[0x23][u32 current]`` or THB2 ``[0x33]...[u32 current at 11:15]``."""
+    if not data:
+        raise ProtocolError("empty time response")
+    if data[0] == CMD_GET_TIME:
+        if len(data) < 15:
+            raise ProtocolError(f"invalid 0x33 time response: {data.hex()}")
+        (current,) = struct.unpack_from("<I", data, 11)
+        return TimeReading(current=current, last_set=None)
+    if data[0] == CMD_UTC_TIME and len(data) >= TIME_LENGTH:
+        (current,) = struct.unpack_from("<I", data, 1)
+        last_set = None
+        if len(data) >= TIME_WITH_LAST_SET_LENGTH:
+            (last_set,) = struct.unpack_from("<I", data, 5)
+        return TimeReading(current=current, last_set=last_set)
+    raise ProtocolError(f"invalid time response: {data.hex()}")
 
 
 def resolve_model(dis_model: str | None, device_id: DeviceId) -> str:
